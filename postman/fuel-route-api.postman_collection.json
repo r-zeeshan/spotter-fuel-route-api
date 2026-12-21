@@ -92,11 +92,11 @@
       }
     },
     {
-      "name": "Strictly cheapest (stop_penalty=0)",
+      "name": "Fewer stops (stop_penalty=5)",
       "request": {
         "method": "GET",
         "url": {
-          "raw": "{{base_url}}/api/route/?start=New York, NY&finish=Los Angeles, CA&stop_penalty=0",
+          "raw": "{{base_url}}/api/route/?start=New York, NY&finish=Los Angeles, CA&stop_penalty=5",
           "host": [
             "{{base_url}}"
           ],
@@ -116,7 +116,7 @@
             },
             {
               "key": "stop_penalty",
-              "value": "0"
+              "value": "5"
             }
           ]
         }

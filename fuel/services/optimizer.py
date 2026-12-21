@@ -9,8 +9,9 @@ At each station you may buy any amount (paying a fixed `stop_penalty` for stoppi
 then drive to any station within range. The destination is the final node; arriving there
 with fuel to spare is never cheaper, so the best plan finishes near empty.
 
-`stop_penalty` (USD) stands in for the time a stop costs a driver. With 0 you get the strict
-minimum fuel bill. With a few dollars you avoid plans that top up 1 gallon to save 3 cents.
+`stop_penalty` (USD) stands in for the time a stop costs a driver. The default 0 gives the
+strict minimum fuel bill; a tiny internal tie-break then prefers fewer stops among equally
+cheap plans. With a few dollars you avoid plans that top up 1 gallon to save 3 cents.
 Everything for one station is vectorised with numpy: ~n numpy operations for n stations.
 
 The DP picks *which* stations to use. The exact gallons at each are then computed without
@@ -21,6 +22,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .stations import Candidate
+
+TIE_BREAK_USD = 1e-6  # far below a cent: never changes the bill, only picks fewer stops on ties
 
 
 class NoFeasiblePlan(Exception):
@@ -64,7 +67,8 @@ def plan_fuel(candidates: list[Candidate], distance_mi: float, max_range_mi: flo
     stations = [origin] + [by_mile[m] for m in sorted(by_mile) if m < distance_mi]
     miles = np.array([0.0] + [c.mile for c in stations[1:]] + [distance_mi])
 
-    chosen = _choose_stops(miles, np.array([c.price for c in stations]), max_range_mi, mpg, stop_penalty)
+    chosen = _choose_stops(miles, np.array([c.price for c in stations]), max_range_mi, mpg,
+                           stop_penalty + TIE_BREAK_USD)
     return _fill_plan([stations[i] for i in chosen], [miles[i] for i in chosen], distance_mi, max_range_mi, mpg)
 
 

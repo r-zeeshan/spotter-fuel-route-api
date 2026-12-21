@@ -83,3 +83,10 @@ class OptimizerTests(SimpleTestCase):
     def test_no_station_near_start(self):
         with self.assertRaisesRegex(NoFeasiblePlan, "start"):
             plan_fuel([st(100, 3.0)], 300, R, MPG, 30)
+
+    def test_equal_cost_prefers_fewer_stops(self):
+        # Same price everywhere: every feasible plan costs the same, so take the fewest stops.
+        cands = [st(m, 3.00) for m in (5, 100, 200, 300, 400, 495, 600, 700, 800, 900)]
+        plan = plan_fuel(cands, 990, R, MPG, 30)
+        self.assertEqual(len(plan.stops), 2)
+        self.assertAlmostEqual(plan.total_cost, 99.0 * 3.00)

@@ -90,7 +90,7 @@ FUEL = {
     "MPG": 10,
     "SEARCH_RADIUS_MI": 10,  # stations are geocoded to their town centre, so allow some slack
     "START_WINDOW_MI": 30,
-    # Cost (USD) charged per fuel stop when choosing stations, standing in for the driver's time.
-    # 0 = strictly cheapest fuel bill. The reported total is always just the fuel bill.
-    "STOP_PENALTY_USD": 5.0,
+    # Optional cost (USD) per fuel stop, standing in for the driver's time. Default 0 = strictly
+    # cheapest fuel bill. The reported total is always just the fuel bill.
+    "STOP_PENALTY_USD": 0.0,
 }
