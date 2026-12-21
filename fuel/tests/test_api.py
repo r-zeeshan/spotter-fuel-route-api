@@ -95,6 +95,7 @@ class RouteApiTests(TestCase):
         self.assertEqual(self.get_route.call_count, 1)
         self.assertFalse(first["meta"]["cached"])
         self.assertTrue(second["meta"]["cached"])
+        self.assertEqual(second["meta"]["external_calls"], 0)
         self.assertEqual(first["summary"], second["summary"])
 
     @override_settings(RATE_LIMIT_PER_MINUTE=2)

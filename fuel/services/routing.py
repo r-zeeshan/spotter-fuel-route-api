@@ -12,6 +12,7 @@ Upstream errors are logged server-side and never echoed to the client: exception
 import hashlib
 import logging
 import re
+import threading
 from dataclasses import dataclass
 
 import requests
@@ -31,6 +32,21 @@ CITY_STATE_RE = re.compile(r"^\s*([^,]+?)\s*,\s*([A-Za-z]{2})\s*(?:,\s*(?:USA?|U
 # One pooled session: keeps the TLS connection to the routing API alive between requests.
 _http = requests.Session()
 _http.headers["User-Agent"] = "fuel-route-api/1.0"
+
+# Per-request count of calls to third-party APIs, reported in the response's meta.
+_calls = threading.local()
+
+
+def reset_external_calls() -> None:
+    _calls.n = 0
+
+
+def external_calls() -> int:
+    return getattr(_calls, "n", 0)
+
+
+def _count_call() -> None:
+    _calls.n = external_calls() + 1
 
 
 class RoutingError(Exception):
@@ -86,6 +102,7 @@ def _geocode_remote(query: str) -> tuple[float, float, str]:
     key = "geo:" + hashlib.sha256(query.lower().encode()).hexdigest()
     if hit := cache.get(key):
         return hit
+    _count_call()
     try:
         r = _http.get(
             "https://nominatim.openstreetmap.org/search",
@@ -108,6 +125,7 @@ def get_route(start: Location, finish: Location) -> Route:
     key = f"route:{start.lat:.5f},{start.lon:.5f}:{finish.lat:.5f},{finish.lon:.5f}"
     if hit := cache.get(key):
         return hit
+    _count_call()
     try:
         route = _ors(start, finish) if settings.ORS_API_KEY else _osrm(start, finish)
     except (requests.RequestException, ValueError, KeyError, IndexError) as exc:

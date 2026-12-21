@@ -11,7 +11,13 @@ from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods
 
 from .services.optimizer import NoFeasiblePlan, plan_fuel
-from .services.routing import RoutingError, get_route, resolve
+from .services.routing import (
+    RoutingError,
+    external_calls,
+    get_route,
+    reset_external_calls,
+    resolve,
+)
 from .services.stations import get_index, resample, stations_along
 
 PLAN_TTL = 60 * 60  # prices are static, but keep plans fresh after a re-import
@@ -53,12 +59,14 @@ def parse_params(src) -> tuple[str, str, float]:
 
 def build_plan(start_q: str, finish_q: str, stop_penalty: float) -> dict:
     t0 = time.perf_counter()
+    reset_external_calls()
     start, finish = resolve(start_q), resolve(finish_q)
 
     # Whole-plan cache: a repeated query skips routing, station search and optimisation.
     key = f"plan:{start.lat:.5f},{start.lon:.5f}:{finish.lat:.5f},{finish.lon:.5f}:{stop_penalty:g}"
     if (data := cache.get(key)) is not None:
         data["meta"]["cached"] = True
+        data["meta"]["external_calls"] = external_calls()
         data["meta"]["timing_ms"] = {"total": round((time.perf_counter() - t0) * 1000, 1)}
         return data
 
@@ -119,6 +127,7 @@ def build_plan(start_q: str, finish_q: str, stop_penalty: float) -> dict:
             {"start": start_q, "finish": finish_q, "stop_penalty": f"{stop_penalty:g}"}),
         "meta": {
             "cached": False,
+            "external_calls": external_calls(),
             "stations_considered": len(candidates),
             "timing_ms": {
                 "routing": round((t_route - t0) * 1000, 1),
