@@ -12,7 +12,24 @@ GET /api/route/?start=Chicago, IL&finish=Denver, CO
 
 **One external call per request**: a single routing request. A coast-to-coast trip (NY → LA,
 2,800 mi, ~390 candidate stations) is planned in about 25–100 ms after the route comes back,
-and a repeated query is answered from cache in ~10 ms with no external calls.
+and a repeated query is answered from cache in ~10 ms with no external calls. Every response
+reports `meta.external_calls`, so this is checkable from Postman.
+
+## Design decisions
+
+- **Stations are geocoded offline, once.** The CSV has no coordinates. Geocoding 8k rows through
+  a free API would blow the call budget, so `import_stations` matches each row's city/state to
+  the US Census gazetteer (6,420 US stations; Canadian rows dropped, duplicate IDs merged).
+- **One routing call per request.** "City, ST" and "lat,lon" inputs resolve locally; only
+  free-form street addresses need a geocoder. Routes and whole plans are cached.
+- **A real optimizer, not a heuristic.** Dynamic programming over (station, fuel left) gives the
+  cheapest bill, verified against brute force. Ties go to the plan with fewer stops.
+  `stop_penalty` optionally trades a little money for fewer stops.
+- **Stated assumptions.** The truck starts empty and fills at the cheapest station within
+  30 miles of the start. Stations sit at their town's centre (the CSV has no coordinates),
+  so the search allows 10 miles from the route.
+- **Scaling.** The cache is in-process (one worker). For more workers, point `CACHES` at Redis;
+  the station index is ~7k rows in numpy and loads at boot.
 
 ## Quick start
 
@@ -36,7 +53,7 @@ uv run python manage.py runserver
 | Param | Accepts |
 |---|---|
 | `start`, `finish` | `"City, ST"` (resolved offline), `"lat,lon"`, or a street address (one geocoding call) |
-| `stop_penalty` | optional, USD per stop, default `5`. `0` = strictly cheapest bill. See below |
+| `stop_penalty` | optional, USD per stop, default `0` (strictly cheapest bill). See below |
 
 Response (trimmed):
 
@@ -84,11 +101,11 @@ start/finish ──► resolve (offline gazetteer) ──► 1 routing call ─�
 5. **Optimizer** (`fuel/services/optimizer.py`). Dynamic programming over (station, fuel left),
    with fuel counted in whole miles of range: 0–500, so 0.1-gallon steps.
    - It minimizes `fuel cost + stop_penalty × stops`.
-   - With `stop_penalty=0` it gives the strictly cheapest bill. Tests check this against
-     brute force on random routes.
-   - The strictly cheapest plan for NY → LA has 19 stops, many of them 1-gallon top-ups to save
-     a few cents. With the default $5 penalty the trip takes 7 stops (the minimum is 6) and
-     costs 0.9% more.
+   - By default (`stop_penalty=0`) it gives the strictly cheapest bill, verified against brute
+     force on random routes; among equally cheap plans it picks the one with fewest stops.
+   - The cheapest plan for NY → LA is $831.04 with 11 stops, some of them small top-ups that
+     save cents. `stop_penalty=5` gives 6 stops for $838.39 (0.9% more), which a driver may
+     prefer.
    - The reported total is always the real fuel bill, never the penalty.
    - The DP picks the stops. The exact gallons at each are computed without rounding.
 
