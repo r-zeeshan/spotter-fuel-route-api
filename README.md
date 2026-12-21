@@ -156,6 +156,9 @@ fuel/tests/                 optimizer (incl. brute-force check), API, caching an
 
 ## Deploying on Railway
 
+Live: https://fuel-api-production-3d3fc00a.up.railway.app (map: [/map/](https://fuel-api-production-3d3fc00a.up.railway.app/map/?start=Chicago,+IL&finish=Denver,+CO)).
+The first request after a quiet spell may take a few seconds while the service wakes up.
+
 `railway.json` builds the station table into the image (`migrate` + `import_stations`) and runs
 gunicorn with one worker, so every request shares the same in-process cache. Set these service variables:
 
