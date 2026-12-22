@@ -2,6 +2,7 @@
 
 External calls per request:
   * 1 routing call (OpenRouteService truck profile if ORS_API_KEY is set, else public OSRM).
+    A second call is made only if OpenRouteService is down: OSRM then serves as the backup.
   * 0 geocoding calls for "City, ST" or "lat,lon" inputs (resolved from the local gazetteer).
   * Only free-form street addresses need a geocoding call (Nominatim, at most 1 per location).
 Routes and geocodes are cached, so repeating a query makes no external calls at all.
@@ -19,15 +20,17 @@ import requests
 from django.conf import settings
 from django.core.cache import cache
 
-from .geo import US_STATES, in_usa, lookup_city
+from .geo import STATE_CODES, US_STATES, in_usa, lookup_city
 
 log = logging.getLogger(__name__)
 
-TIMEOUT = (5, 20)  # connect, read
+TIMEOUT = (5, 12)  # connect, read
+SNAP_RADIUS_M = 10_000  # city centres can be off the truck network (parks, harbours); ORS defaults to 350 m
+ORS_USA = 214  # OpenRouteService country id
 MAX_QUERY_LEN = 200
 METERS_PER_MILE = 1609.344
 LATLON_RE = re.compile(r"^\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$")
-CITY_STATE_RE = re.compile(r"^\s*([^,]+?)\s*,\s*([A-Za-z]{2})\s*(?:,\s*(?:USA?|United States))?\s*$", re.I)
+CITY_STATE_RE = re.compile(r"^\s*([^,]+?)\s*,\s*([A-Za-z]{2}|" + "|".join(STATE_CODES) + r")\s*(?:,\s*(?:USA?|United States))?\s*$", re.I)
 
 # One pooled session: keeps the TLS connection to the routing API alive between requests.
 _http = requests.Session()
@@ -82,7 +85,7 @@ def resolve(query: str) -> Location:
         lat, lon = float(m[1]), float(m[2])
         label = f"{lat:.5f}, {lon:.5f}"
     elif m := CITY_STATE_RE.match(query):
-        state = m[2].upper()
+        state = STATE_CODES.get(m[2].upper(), m[2].upper())
         if state not in US_STATES:
             raise RoutingError(f"'{query}' is not a US location ({state} is not a US state code)")
         if hit := lookup_city(m[1], state):
@@ -125,15 +128,17 @@ def get_route(start: Location, finish: Location) -> Route:
     key = f"route:{start.lat:.5f},{start.lon:.5f}:{finish.lat:.5f},{finish.lon:.5f}"
     if hit := cache.get(key):
         return hit
-    _count_call()
-    try:
-        route = _ors(start, finish) if settings.ORS_API_KEY else _osrm(start, finish)
-    except (requests.RequestException, ValueError, KeyError, IndexError) as exc:
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-        log.warning("routing failed: %s (HTTP %s)", type(exc).__name__, status)
-        raise RoutingError("Routing service unavailable, try again shortly", status=502) from None
-    cache.set(key, route)
-    return route
+    for provider in (_ors, _osrm) if settings.ORS_API_KEY else (_osrm,):
+        _count_call()
+        try:
+            route = provider(start, finish)
+        except (requests.RequestException, ValueError, KeyError, IndexError) as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            log.warning("routing failed: %s %s (HTTP %s)", provider.__name__, type(exc).__name__, status)
+            continue
+        cache.set(key, route)
+        return route
+    raise RoutingError("Routing service unavailable, try again shortly", status=502)
 
 
 NO_ROUTE = "No drivable route found between these locations"
@@ -142,7 +147,12 @@ NO_ROUTE = "No drivable route found between these locations"
 def _ors(start: Location, finish: Location) -> Route:
     r = _http.post(
         f"{settings.ORS_BASE_URL}/v2/directions/driving-hgv/geojson",
-        json={"coordinates": [[start.lon, start.lat], [finish.lon, finish.lat]], "instructions": False},
+        json={
+            "coordinates": [[start.lon, start.lat], [finish.lon, finish.lat]],
+            "radiuses": [SNAP_RADIUS_M, SNAP_RADIUS_M],
+            "instructions": False,
+            "extra_info": ["countryinfo"],
+        },
         headers={"Authorization": settings.ORS_API_KEY},
         timeout=TIMEOUT,
     )
@@ -150,6 +160,12 @@ def _ors(start: Location, finish: Location) -> Route:
         raise RoutingError(NO_ROUTE, 422)
     r.raise_for_status()
     feat = r.json()["features"][0]
+    # Each entry is [first point, last point, country id]. The route may cross Canada
+    # (Detroit to Buffalo does), but both ends must be in the USA.
+    countries = feat["properties"]["extras"]["countryinfo"]["values"]
+    for loc, (*_, country) in ((start, countries[0]), (finish, countries[-1])):
+        if country != ORS_USA:
+            raise RoutingError(f"'{loc.query}' is not inside the USA")
     summary = feat["properties"]["summary"]
     return Route(
         coords=feat["geometry"]["coordinates"],

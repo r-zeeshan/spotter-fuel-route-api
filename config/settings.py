@@ -66,7 +66,7 @@ CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
         "TIMEOUT": 60 * 60 * 24,
-        "OPTIONS": {"MAX_ENTRIES": 2000},
+        "OPTIONS": {"MAX_ENTRIES": 200},  # a coast-to-coast route is ~0.4 MB, so this caps memory near 100 MB
     }
 }
 

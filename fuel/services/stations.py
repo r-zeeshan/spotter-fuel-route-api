@@ -43,6 +43,11 @@ def reset_index():
     _index = None
 
 
+def nearest_station(lat: float, lon: float) -> dict:
+    idx = get_index()
+    return idx.rows[int(idx.ids[haversine_mi(lat, lon, idx.lat, idx.lon).argmin()])]
+
+
 def resample(coords: list[tuple[float, float]], step_mi: float):
     """Points along the polyline roughly every `step_mi`, with their cumulative mile marker."""
     pts = np.asarray(coords, dtype=float)
