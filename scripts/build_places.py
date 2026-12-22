@@ -28,6 +28,18 @@ def normalize_city(name: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", "", name.lower().replace("-", " "))).strip()
 
 
+# Census "internal points" that fall in open water or far from any road (San Francisco's is in the
+# Pacific). Found by snapping every place to the road network; replaced with the city centre.
+CORRECTIONS = {
+    ("san francisco", "CA"): ("37.7749", "-122.4194"),
+    ("corpus christi", "TX"): ("27.8006", "-97.3964"),
+    ("avondale", "AZ"): ("33.4356", "-112.3496"),
+    ("magna", "UT"): ("40.7091", "-112.1016"),
+    ("anchorage", "AK"): ("61.2176", "-149.8997"),
+    ("juneau", "AK"): ("58.3019", "-134.4197"),
+    ("honolulu", "HI"): ("21.3069", "-157.8583"),
+}
+
 rows = {}
 for path in sys.argv[1:]:
     with open(path, encoding="latin-1") as f:
@@ -44,6 +56,8 @@ for path in sys.argv[1:]:
                 prio = (sys.argv.index(path), rank, -land)  # places > townships, exact > alias, bigger wins
                 if name and (key not in rows or prio < rows[key][2]):
                     rows[key] = (r["INTPTLAT"], r["INTPTLONG"], prio)
+
+rows |= CORRECTIONS
 
 with open("data/us_places.csv", "w", newline="") as f:
     w = csv.writer(f)
