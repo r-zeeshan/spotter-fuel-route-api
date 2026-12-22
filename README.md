@@ -11,7 +11,7 @@ GET /api/route/?start=Chicago, IL&finish=Denver, CO
 ```
 
 **One external call per request**: a single routing request. A coast-to-coast trip (NY → LA,
-2,800 mi, ~390 candidate stations) is planned in about 25–100 ms after the route comes back,
+2,800 mi, ~390 candidate stations) is planned in under 100 ms after the route comes back,
 and a repeated query is answered from cache in ~10 ms with no external calls. Every response
 reports `meta.external_calls`, so this is checkable from Postman.
 
@@ -21,13 +21,13 @@ reports `meta.external_calls`, so this is checkable from Postman.
   a free API would blow the call budget, so `import_stations` matches each row's city/state to
   the US Census gazetteer (6,420 US stations; Canadian rows dropped, duplicate IDs merged).
 - **One routing call per request.** "City, ST" and "lat,lon" inputs resolve locally; only
-  free-form street addresses need a geocoder. Routes and whole plans are cached.
-- **A real optimizer, not a heuristic.** Dynamic programming over (station, fuel left) gives the
-  cheapest bill, verified against brute force. Ties go to the plan with fewer stops.
-  `stop_penalty` optionally trades a little money for fewer stops.
-- **Stated assumptions.** The truck starts empty and fills at the cheapest station within
-  30 miles of the start. Stations sit at their town's centre (the CSV has no coordinates),
-  so the search allows 10 miles from the route.
+  free-form street addresses need a geocoder. Routes and whole plans are cached. If
+  OpenRouteService is down or over quota, one retry goes to the public OSRM server.
+- **An exact optimizer.** On a fixed route the cheapest plan has a simple rule: buy just enough to
+  reach the next cheaper station, otherwise fill up. One pass over the stations, checked against
+  brute force. `stop_penalty` optionally trades a little money for fewer stops.
+- **Gaps in the price file are handled openly.** It lists only 8 stations in California, all in
+  the far southeast. Trips there still get a cost, and `note` says how it was priced.
 - **Scaling.** The cache is in-process (one worker). For more workers, point `CACHES` at Redis;
   the station index is ~7k rows in numpy and loads at boot.
 
@@ -35,7 +35,7 @@ reports `meta.external_calls`, so this is checkable from Postman.
 
 ```bash
 uv sync                                   # or: pip install django requests numpy python-dotenv
-cp .env.example .env                      # set DJANGO_SECRET_KEY (or DJANGO_DEBUG=1), optional ORS key
+cp .env.example .env                      # works as is; add a free ORS_API_KEY for truck routing
 uv run python manage.py migrate
 uv run python manage.py import_stations   # ~0.3 s, offline
 uv run python manage.py runserver
@@ -52,35 +52,36 @@ uv run python manage.py runserver
 
 | Param | Accepts |
 |---|---|
-| `start`, `finish` | `"City, ST"` (resolved offline), `"lat,lon"`, or a street address (one geocoding call) |
+| `start`, `finish` | `"City, ST"` or `"City, State"` (resolved offline), `"lat,lon"`, or a street address (one geocoding call) |
 | `stop_penalty` | optional, USD per stop, default `0` (strictly cheapest bill). See below |
 
 Response (trimmed):
 
 ```json
 {
-  "summary": { "distance_mi": 1002.7, "duration_h": 17.76, "fuel_stops": 3,
-               "total_gallons": 100.27, "total_fuel_cost": 292.46, "avg_price_per_gallon": 2.917 },
+  "summary": { "distance_mi": 1003.2, "duration_h": 19.21, "fuel_stops": 7,
+               "total_gallons": 100.32, "total_fuel_cost": 291.68, "avg_price_per_gallon": 2.908 },
+  "note": null,
   "fuel_stops": [
     { "stop": 1, "name": "Gulf", "city": "Bensenville", "state": "IL", "price_per_gallon": 3.059,
-      "mile_marker": 14.0, "fuel_on_arrival_mi": 0.0, "gallons": 20.24, "cost": 61.92,
+      "mile_marker": 14.0, "fuel_on_arrival_mi": 0.0, "gallons": 20.0, "cost": 61.18,
       "location": { "lat": 41.95, "lon": -87.94 } }
   ],
   "route": { "provider": "openrouteservice (driving-hgv)", "geometry": { "type": "LineString", "coordinates": [] } },
   "map_url": "http://127.0.0.1:8000/map/?start=Chicago%2C+IL&finish=Denver%2C+CO",
-  "assumptions": { "max_range_mi": 500, "mpg": 10, "starts_with": "empty tank, …" },
-  "meta": { "stations_considered": 202, "timing_ms": { "routing": 1117.0, "optimization": 61.9 } }
+  "assumptions": { "max_range_mi": 500, "mpg": 10, "start": "every mile is paid for; …" },
+  "meta": { "cached": false, "external_calls": 1, "stations_considered": 202, "timing_ms": { … } }
 }
 ```
 
 Errors return `{"error": "…"}` with `400` (bad input or outside the USA), `422` (no road
-route, or no station reachable within 500 miles), `429` (rate limit) or `502` (routing
+route, or a stretch of more than 500 miles with no listed station), `429` (rate limit) or `502` (routing
 service down).
 
 ## How it works
 
 ```
-start/finish ──► resolve (offline gazetteer) ──► 1 routing call ──► stations near route ──► DP optimizer ──► JSON / map
+start/finish ──► resolve (offline gazetteer) ──► 1 routing call ──► stations near route ──► optimizer ──► JSON / map
 ```
 
 1. **Stations are geocoded once, offline.** The price CSV has no coordinates, and geocoding
@@ -92,22 +93,22 @@ start/finish ──► resolve (offline gazetteer) ──► 1 routing call ─�
    - 6,420 unique US stations are loaded. About 3% of US rows are in tiny unincorporated
      places the gazetteer doesn't list, and are skipped.
 2. **Locations.** `"City, ST"` and `lat,lon` inputs are resolved from the same gazetteer, so
-   they need no API call. Only free-form street addresses hit a geocoder (Nominatim).
+   they need no API call. A few city centres that fall in open water (San Francisco's Census point is
+   in the Pacific) are corrected in the build script. Only free-form street addresses hit a geocoder (Nominatim).
 3. **One routing call.** OpenRouteService `driving-hgv` (truck profile, via `api.heigit.org`, the host that replaced `api.openrouteservice.org` in Nov 2026) when `ORS_API_KEY` is
-   set, otherwise the public OSRM server. Routes are cached.
+   set, otherwise the public OSRM server. Points snap to the nearest road within 10 km. The same
+   response says which country each end is in, so foreign coordinates are rejected without another
+   call (on OSRM only a bounding box is checked). Routes are cached.
 4. **Stations near the route.** The route is resampled every 2 miles. Numpy then finds each
    station's nearest route point, within 10 miles (stations sit at their town's centre). That
    point gives the station's mile marker along the route.
-5. **Optimizer** (`fuel/services/optimizer.py`). Dynamic programming over (station, fuel left),
-   with fuel counted in whole miles of range: 0–500, so 0.1-gallon steps.
-   - It minimizes `fuel cost + stop_penalty × stops`.
-   - By default (`stop_penalty=0`) it gives the strictly cheapest bill, verified against brute
-     force on random routes; among equally cheap plans it picks the one with fewest stops.
-   - The cheapest plan for NY → LA is $831.04 with 11 stops, some of them small top-ups that
-     save cents. `stop_penalty=5` gives 6 stops for $838.39 (0.9% more), which a driver may
-     prefer.
+5. **Optimizer** (`fuel/services/optimizer.py`). At each station: if a cheaper one is within range,
+   buy just enough to reach it; otherwise fill up, or buy just enough to finish.
+   - This is the exact minimum. Tests compare it with a mile-by-mile brute force on random routes.
+   - NY → LA costs $831.04 with 11 stops, some of them small top-ups. `stop_penalty=5` drops stops
+     that save less than $5 each: 6 stops for $838.39 (0.9% more), which a driver may prefer.
+     This pruning is a heuristic; the default is exact.
    - The reported total is always the real fuel bill, never the penalty.
-   - The DP picks the stops. The exact gallons at each are computed without rounding.
 
 ### Performance and caching
 
@@ -149,8 +150,11 @@ The cache is per-process `LocMemCache`. With several workers, point `CACHES` at 
 
 ### Assumptions
 
-- The truck starts empty and fills at the cheapest station within 30 miles of the start.
-  Every mile of the trip is paid for, so total gallons = distance ÷ 10.
+- Every mile of the trip is paid for, so total gallons = distance ÷ 10. The first fill is at the
+  cheapest station within 30 miles of the start and covers the miles driven to reach it.
+- If the first listed station is further in, the truck starts with enough fuel to reach it and
+  pays for that fuel there. If the route has none and one tank covers the trip, there are no stops
+  and the fuel is priced at the nearest listed station. `note` explains both cases.
 - The tank holds 50 gallons (500 mi ÷ 10 MPG). The truck arrives at the destination close to
   empty.
 - Detours to stations are not added to the distance: stations are within 10 miles of the
@@ -166,7 +170,7 @@ fuel/management/commands/   import_stations
 fuel/services/geo.py        gazetteer lookup, haversine
 fuel/services/routing.py    input parsing, address geocoding fallback, the one routing call (+cache)
 fuel/services/stations.py   in-memory station index, stations-along-route query
-fuel/services/optimizer.py  DP fuel planner
+fuel/services/optimizer.py  cheapest fuel plan
 fuel/views.py               /api/route/ and /map/ (Leaflet)
 fuel/tests/                 optimizer (incl. brute-force check), API, caching and security tests
 ```
@@ -176,7 +180,7 @@ fuel/tests/                 optimizer (incl. brute-force check), API, caching an
 Live: https://fuel-api-production-3d3fc00a.up.railway.app (map: [/map/](https://fuel-api-production-3d3fc00a.up.railway.app/map/?start=Chicago,+IL&finish=Denver,+CO)).
 The first request after a quiet spell may take a few seconds while the service wakes up.
 
-`railway.json` builds the station table into the image (`migrate` + `import_stations`) and runs
+The `Dockerfile` bakes the station table into the image (`migrate` + `import_stations`) and runs
 gunicorn with one worker, so every request shares the same in-process cache. Set these service variables:
 
 | Variable | Value |
